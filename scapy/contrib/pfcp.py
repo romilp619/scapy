@@ -1001,31 +1001,90 @@ class IE_DestinationInterface(IE_Base):
     ]
 
 
+def pfcp_feature_octet(registry, index):
+    # TS 29.244 feature octet ``index`` (1 is IE octet 5).
+    def present(pkt):
+        # A dissected or caller-supplied length selects the octets that exist.
+        if "length" in pkt.fields:
+            length = pkt.fields["length"]
+            return length is not None and length >= index
+
+        # Keep the octets already covered by the IE's default length.
+        default = pkt.default_fields.get("length") or 0
+        if default >= index:
+            return True
+
+        # Extend through the last set bit so that octet is not shifted left.
+        for later_index, names in registry:
+            if later_index < index:
+                continue
+            if any(name in pkt.fields for name in names):
+                return True
+        return False
+
+    return present
+
+
+def pfcp_feature_ie(octets):
+    # Build one IE's feature octets. Each entry is (index, bit, ...), MSB
+    # first. A bit is a name, or (name, width) for a spare group.
+    registry = []
+    fields = []
+    for octet in octets:
+        index = octet[0]
+        layout = []
+        for bit in octet[1:]:
+            if isinstance(bit, tuple):
+                layout.append(bit)
+            else:
+                layout.append((bit, 1))
+
+        registry.append((index, [item[0] for item in layout]))
+        present = pfcp_feature_octet(registry, index)
+        for name, width in layout:
+            if width == 1:
+                field = BitField(name, None, width)
+            else:
+                field = XBitField(name, None, width)
+            fields.append(ConditionalField(field, present))
+    return fields
+
+
 class IE_UPFunctionFeatures(IE_Base):
     name = "IE UP Function Features"
     ie_type = 43
+    # Octets 5 and 6 are the historical default for this IE.
     default_length = 2
-    fields_desc = IE_Base.fields_desc + [
-        ConditionalField(BitField("TREU", None, 1), lambda x: x.length > 0),
-        ConditionalField(BitField("HEEU", None, 1), lambda x: x.length > 0),
-        ConditionalField(BitField("PFDM", None, 1), lambda x: x.length > 0),
-        ConditionalField(BitField("FTUP", None, 1), lambda x: x.length > 0),
 
-        ConditionalField(BitField("TRST", None, 1), lambda x: x.length > 0),
-        ConditionalField(BitField("DLBD", None, 1), lambda x: x.length > 0),
-        ConditionalField(BitField("DDND", None, 1), lambda x: x.length > 0),
-        ConditionalField(BitField("BUCP", None, 1), lambda x: x.length > 0),
+    def post_build(self, payload, pay):
+        # Size the IE from the octets built unless the caller set length.
+        payload += pay
+        if "length" not in self.fields:
+            length = len(payload) - 4
+            payload = payload[:2] + struct.pack("!H", length) + payload[4:]
+        return payload
 
-        ConditionalField(BitField("spare", None, 1), lambda x: x.length > 1),
-        ConditionalField(BitField("PFDE", None, 1), lambda x: x.length > 1),
-        ConditionalField(BitField("FRRT", None, 1), lambda x: x.length > 1),
-        ConditionalField(BitField("TRACE", None, 1), lambda x: x.length > 1),
-
-        ConditionalField(BitField("QUOAC", None, 1), lambda x: x.length > 1),
-        ConditionalField(BitField("UDBC", None, 1), lambda x: x.length > 1),
-        ConditionalField(BitField("PDIU", None, 1), lambda x: x.length > 1),
-        ConditionalField(BitField("EMPU", None, 1), lambda x: x.length > 1),
-
+    # TS 29.244 clause 8.2.25, table 8.2.25-1. Octet 15 bit 8 is spare.
+    fields_desc = IE_Base.fields_desc + pfcp_feature_ie([
+        (1, "TREU", "HEEU", "PFDM", "FTUP", "TRST", "DLBD", "DDND", "BUCP"),
+        (2, "EPFAR", "PFDE", "FRRT", "TRACE", "QUOAC", "UDBC", "PDIU", "EMPU"),
+        (3, "GCOM", "BUNDL", "MTE", "MNOP", "SSET", "UEIP", "ADPDP", "DPDRA"),
+        (4, "MPTCP", "TSN", "IP6PL", "IPTV", "NORP", "VTIME", "RTTL", "MPAS"),
+        (5, "RDS", "DDDS", "ETHAR", "CIOT", "MT_EDT", "GPQM", "QFQM",
+         "ATSSS_LL"),
+        (6, "DNSTS", "IPREP", "RESPS", "UPBER", "L2TP", "NSPOC", "QUASF",
+         "RTTWP"),
+        (7, "MPQUIC_UDP", "AFSFC", "UPIDP", "RATP", "EPPPI", "PSUPRM",
+         "MBSN4", "DRQOS"),
+        (8, "EML4S", "DETNET", "QMCON", "N6JEDB", "DRTSC", "TSCTS", "DBDM",
+         "REDSM"),
+        (9, "UN6TU", "UMN6IP", "UPSBIES", "MT_SDT", "EDBNC", "QMDRM", "CN_TL",
+         "PDUSM"),
+        (10, "MUXMF", "DYNTR", "MPQUIC_E", "MPQUIC_IP", "USHPH", "NATPUB",
+         "UN6DM", "MBSCH"),
+        (11, ("spare", 1), "PAPFD", "QMABR", "UDPOPT", "PSITLM", "ULM", "MOQ",
+         "CONUDP"),
+    ]) + [
         ExtraDataField("extra_data"),
     ]
 
@@ -1504,10 +1563,20 @@ class IE_BAR_Id(IE_Base):
 class IE_CPFunctionFeatures(IE_Base):
     name = "IE CP Function Features"
     ie_type = 89
+    # TS 29.244 clause 8.2.58, table 8.2.58-1.
+    # Octet 6 bits 4-8 are spare. Later octets stay in extra_data.
     fields_desc = IE_Base.fields_desc + [
-        XBitField("spare", 0, 6),
+        BitField("UIAUR", 0, 1),
+        BitField("ARDR", 0, 1),
+        BitField("MPAS", 0, 1),
+        BitField("BUNDL", 0, 1),
+        BitField("SSET", 0, 1),
+        BitField("EPFAR", 0, 1),
         BitField("OVRL", 0, 1),
         BitField("LOAD", 0, 1),
+    ] + pfcp_feature_ie([
+        (2, ("spare", 5), "PAPFD", "RPGUR", "PSUCC"),
+    ]) + [
         ExtraDataField("extra_data"),
     ]
 

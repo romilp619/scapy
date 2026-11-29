@@ -214,7 +214,7 @@ pfcpASResp = PFCP(version=1, S=0, seq=1) / \
       IE_RecoveryTimeStamp(timestamp=3785652985),
       IE_UPFunctionFeatures(
           TREU=0, HEEU=0, PFDM=0, FTUP=0, TRST=0, DLBD=0, DDND=0, BUCP=0,
-          spare=0, PFDE=0, FRRT=0, TRACE=0, QUOAC=0, UDBC=0, PDIU=0, EMPU=1),
+          EPFAR=0, PFDE=0, FRRT=0, TRACE=0, QUOAC=0, UDBC=0, PDIU=0, EMPU=1),
       IE_UserPlaneIPResourceInformation(
           ASSOSI=0, ASSONI=1, TEIDRI=2, V6=0, V4=1, teid_range=0x80,
           ipv4="172.18.1.2", network_instance="cp"),
@@ -255,7 +255,7 @@ assert ies[2].TRST == 0
 assert ies[2].DLBD == 0
 assert ies[2].DDND == 0
 assert ies[2].BUCP == 0
-assert ies[2].spare == 0
+assert ies[2].EPFAR == 0
 assert ies[2].PFDE == 0
 assert ies[2].FRRT == 0
 assert ies[2].TRACE == 0
@@ -278,6 +278,160 @@ assert ies[4].enterprise_id == 18681
 assert ies[4].data == b"vpp v19.08.1-397~g4e34140fa-dirty built by root on buildkitsandbox at Wed Dec 11 15:02:55 UTC 2019"
 
 assert pfcpASResp.answers(pfcpASReq)
+
++ UP and CP Function Features
+
+= Dissect shorter Function Features IEs
+
+# TS 29.244 tables 8.2.25-1 and 8.2.58-1. Octets past length stay absent.
+cp = IE_CPFunctionFeatures(bytes([0x00, 0x59, 0x00, 0x01, 0x10]))
+assert cp.BUNDL == 1
+assert cp.LOAD == 0
+assert cp.OVRL == 0
+assert cp.EPFAR == 0
+assert cp.SSET == 0
+assert cp.MPAS == 0
+assert cp.ARDR == 0
+assert cp.UIAUR == 0
+assert cp.PSUCC is None
+assert cp.RPGUR is None
+assert cp.PAPFD is None
+assert cp.spare is None
+assert cp.extra_data == b""
+assert bytes(cp) == bytes([0x00, 0x59, 0x00, 0x01, 0x10])
+
+up = IE_UPFunctionFeatures(bytes([0x00, 0x2b, 0x00, 0x03, 0x00, 0x80, 0x40]))
+assert up.EPFAR == 1
+assert up.EMPU == 0
+assert up.BUNDL == 1
+assert up.GCOM == 0
+assert up.DPDRA == 0
+assert up.extra_data == b""
+assert bytes(up) == bytes([0x00, 0x2b, 0x00, 0x03, 0x00, 0x80, 0x40])
+
+up = IE_UPFunctionFeatures(bytes([0x00, 0x2b, 0x00, 0x01, 0x01]))
+assert up.BUCP == 1
+assert up.EMPU is None
+assert up.EPFAR is None
+assert up.BUNDL is None
+assert up.extra_data == b""
+assert bytes(up) == bytes([0x00, 0x2b, 0x00, 0x01, 0x01])
+
+up = IE_UPFunctionFeatures(bytes([0x00, 0x2b, 0x00, 0x02, 0x00, 0x80]))
+assert up.EPFAR == 1
+assert up.BUNDL is None
+assert up.extra_data == b""
+assert bytes(up) == bytes([0x00, 0x2b, 0x00, 0x02, 0x00, 0x80])
+
+= Build Function Features bits by name
+
+cp = IE_CPFunctionFeatures(BUNDL=1)
+assert bytes(cp) == bytes([0x00, 0x59, 0x00, 0x01, 0x10])
+assert IE_CPFunctionFeatures(bytes(cp)).BUNDL == 1
+
+cp = IE_CPFunctionFeatures(PSUCC=1)
+assert bytes(cp) == bytes([0x00, 0x59, 0x00, 0x02, 0x00, 0x01])
+assert IE_CPFunctionFeatures(bytes(cp)).PSUCC == 1
+assert IE_CPFunctionFeatures(bytes(cp)).PAPFD == 0
+
+cp = IE_CPFunctionFeatures(spare=1)
+assert bytes(cp) == bytes([0x00, 0x59, 0x00, 0x02, 0x00, 0x08])
+assert IE_CPFunctionFeatures(bytes(cp)).spare == 1
+assert IE_CPFunctionFeatures(bytes(cp)).PAPFD == 0
+
+cp = IE_CPFunctionFeatures(PAPFD=1, BUNDL=1)
+assert bytes(cp) == bytes([0x00, 0x59, 0x00, 0x02, 0x10, 0x04])
+
+# An explicit length still selects the octets that are emitted.
+up = IE_UPFunctionFeatures(length=1, BUCP=1, EMPU=1)
+assert bytes(up) == bytes([0x00, 0x2b, 0x00, 0x01, 0x01])
+
+up = IE_UPFunctionFeatures(BUCP=1)
+assert bytes(up) == bytes([0x00, 0x2b, 0x00, 0x02, 0x01, 0x00])
+
+up = IE_UPFunctionFeatures(EPFAR=1, BUNDL=1)
+assert bytes(up) == bytes([0x00, 0x2b, 0x00, 0x03, 0x00, 0x80, 0x40])
+assert IE_UPFunctionFeatures(bytes(up)).BUNDL == 1
+assert IE_UPFunctionFeatures(bytes(up)).EPFAR == 1
+
+up = IE_UPFunctionFeatures(CONUDP=1)
+assert bytes(up)[2:4] == b"\x00\x0b"
+assert bytes(up)[4:] == (b"\x00" * 10) + b"\x01"
+assert IE_UPFunctionFeatures(bytes(up)).CONUDP == 1
+assert IE_UPFunctionFeatures(bytes(up)).spare == 0
+
+= Round trip every Function Features bit
+
+# (octet, bit, name). Bit 1 is the least significant bit of the octet.
+up_bits = [
+    (1, 8, "TREU"), (1, 7, "HEEU"), (1, 6, "PFDM"), (1, 5, "FTUP"),
+    (1, 4, "TRST"), (1, 3, "DLBD"), (1, 2, "DDND"), (1, 1, "BUCP"),
+    (2, 8, "EPFAR"), (2, 7, "PFDE"), (2, 6, "FRRT"), (2, 5, "TRACE"),
+    (2, 4, "QUOAC"), (2, 3, "UDBC"), (2, 2, "PDIU"), (2, 1, "EMPU"),
+    (3, 8, "GCOM"), (3, 7, "BUNDL"), (3, 6, "MTE"), (3, 5, "MNOP"),
+    (3, 4, "SSET"), (3, 3, "UEIP"), (3, 2, "ADPDP"), (3, 1, "DPDRA"),
+    (4, 8, "MPTCP"), (4, 7, "TSN"), (4, 6, "IP6PL"), (4, 5, "IPTV"),
+    (4, 4, "NORP"), (4, 3, "VTIME"), (4, 2, "RTTL"), (4, 1, "MPAS"),
+    (5, 8, "RDS"), (5, 7, "DDDS"), (5, 6, "ETHAR"), (5, 5, "CIOT"),
+    (5, 4, "MT_EDT"), (5, 3, "GPQM"), (5, 2, "QFQM"), (5, 1, "ATSSS_LL"),
+    (6, 8, "DNSTS"), (6, 7, "IPREP"), (6, 6, "RESPS"), (6, 5, "UPBER"),
+    (6, 4, "L2TP"), (6, 3, "NSPOC"), (6, 2, "QUASF"), (6, 1, "RTTWP"),
+    (7, 8, "MPQUIC_UDP"), (7, 7, "AFSFC"), (7, 6, "UPIDP"), (7, 5, "RATP"),
+    (7, 4, "EPPPI"), (7, 3, "PSUPRM"), (7, 2, "MBSN4"), (7, 1, "DRQOS"),
+    (8, 8, "EML4S"), (8, 7, "DETNET"), (8, 6, "QMCON"), (8, 5, "N6JEDB"),
+    (8, 4, "DRTSC"), (8, 3, "TSCTS"), (8, 2, "DBDM"), (8, 1, "REDSM"),
+    (9, 8, "UN6TU"), (9, 7, "UMN6IP"), (9, 6, "UPSBIES"), (9, 5, "MT_SDT"),
+    (9, 4, "EDBNC"), (9, 3, "QMDRM"), (9, 2, "CN_TL"), (9, 1, "PDUSM"),
+    (10, 8, "MUXMF"), (10, 7, "DYNTR"), (10, 6, "MPQUIC_E"),
+    (10, 5, "MPQUIC_IP"), (10, 4, "USHPH"), (10, 3, "NATPUB"),
+    (10, 2, "UN6DM"), (10, 1, "MBSCH"),
+    (11, 8, "spare"), (11, 7, "PAPFD"), (11, 6, "QMABR"), (11, 5, "UDPOPT"),
+    (11, 4, "PSITLM"), (11, 3, "ULM"), (11, 2, "MOQ"), (11, 1, "CONUDP"),
+]
+for octet, bit, name in up_bits:
+    payload = b"\x00" * (octet - 1) + bytes([1 << (bit - 1)])
+    raw = bytes([0x00, 0x2b, 0x00, octet]) + payload
+    decoded = IE_UPFunctionFeatures(raw)
+    assert getattr(decoded, name) == 1
+    assert decoded.extra_data == b""
+    assert bytes(decoded) == raw
+    built = IE_UPFunctionFeatures(**{name: 1})
+    built = IE_UPFunctionFeatures(bytes(built))
+    assert getattr(built, name) == 1
+    assert built.length == max(octet, 2)
+
+cp_bits = [
+    (1, 8, "UIAUR"), (1, 7, "ARDR"), (1, 6, "MPAS"), (1, 5, "BUNDL"),
+    (1, 4, "SSET"), (1, 3, "EPFAR"), (1, 2, "OVRL"), (1, 1, "LOAD"),
+    (2, 3, "PAPFD"), (2, 2, "RPGUR"), (2, 1, "PSUCC"),
+]
+for octet, bit, name in cp_bits:
+    payload = b"\x00" * (octet - 1) + bytes([1 << (bit - 1)])
+    raw = bytes([0x00, 0x59, 0x00, octet]) + payload
+    decoded = IE_CPFunctionFeatures(raw)
+    assert getattr(decoded, name) == 1
+    assert decoded.extra_data == b""
+    assert bytes(decoded) == raw
+    built = IE_CPFunctionFeatures(**{name: 1})
+    built = IE_CPFunctionFeatures(bytes(built))
+    assert getattr(built, name) == 1
+    assert built.length == max(octet, 1)
+
+# Octets past the named bits remain available for a later specification.
+raw = bytes([0x00, 0x2b, 0x00, 0x0c]) + (b"\x00" * 11) + b"\xff"
+up = IE_UPFunctionFeatures(raw)
+assert up.CONUDP == 0
+assert up.spare == 0
+assert up.extra_data == b"\xff"
+assert bytes(up) == raw
+
+raw = bytes([0x00, 0x59, 0x00, 0x03, 0x10, 0x04, 0xaa])
+cp = IE_CPFunctionFeatures(raw)
+assert cp.BUNDL == 1
+assert cp.PAPFD == 1
+assert cp.spare == 0
+assert cp.extra_data == b"\xaa"
+assert bytes(cp) == raw
 
 # = Build and dissect PFCP Session Establishment Request
 
